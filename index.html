@@ -65,24 +65,28 @@
 /* ===== 設定（ここだけ書き換える） ===== */
 const LIFF_ID = '2013011208-vHoMEFGi';
 const API_URL = 'https://script.google.com/macros/s/AKfycbw7u2ogf6wtNb2f6tdajxQoQ-gELSHIDDtkYTZIjV4qgs6YCY0ZA3pxEHMnkq819Ts5/exec';
+/* ==================================== */
+
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const NEXT = { '未': '○', '○': '✖', '✖': '未' };
 const CLS = { '○': 'yes', '✖': 'no', '未': 'none' };
+const SAVE_WAIT = 600;      // 最後のタップからこの時間後にまとめて保存（ミリ秒）
 
 let idToken = null;
 let view = 'me';            // 'me' = 自分, 'all' = みんな
-let month = null;           // 'yyyy-MM'
-let data = null;            // サーバーから受け取った月データ
+let month = null;           // 表示中の月 'yyyy-MM'
+let data = null;            // サーバーから受け取った全期間のデータ
 let sel = null;             // 選択中の日付
-let dayText = '';           // みんな表示で選択した日の一覧
-const timers = {};          // 日付ごとの送信待ち
+let pending = {};           // 保存待ちの変更 {日付: 状態}
+let saveTimer = null;
+let saving = false;
 
 const $ = s => document.querySelector(s);
 const len = s => Array.from(s).length;
 
 function toast(t, ms) {
   const el = $('#status'); el.textContent = t; el.classList.add('show');
-  clearTimeout(toast._t); if (ms !== 0) toast._t = setTimeout(() => el.classList.remove('show'), ms || 1500);
+  clearTimeout(toast._t); if (ms !== 0) toast._t = setTimeout(() => el.classList.remove('show'), ms || 1200);
 }
 
 async function api(action, body, keepalive) {
@@ -106,13 +110,32 @@ function addMonth(mm, n) {
 function editable(date) { return data && date >= data.today && date <= data.max; }
 function dayOf(date) { return data.days.find(x => x.date === date); }
 
+// 初回：全期間を1回で読み込む。以降の月送り・タブ切替は通信しない
 async function load() {
   try {
-    const r = await api('load', { month: month });
+    const r = await api('load');
     if (!r.ok) return fatal(r.error);
-    data = r; month = r.month;
+    setData(r);
+    if (!month) month = data.today.slice(0, 7);
     render();
   } catch (e) { fatal('通信に失敗しました。電波の良い場所で開き直してください。'); }
+}
+
+// 保存後に裏で最新の人数を取り直す（画面は止めない）
+async function refresh() {
+  try {
+    const r = await api('load');
+    if (!r.ok) return;
+    setData(r);
+    const typing = document.activeElement && document.activeElement.id === 'cm';
+    if (!typing) render();
+  } catch (e) { /* 次の操作で取り直す */ }
+}
+
+function setData(r) {
+  // 保存待ちの変更は、手元の状態を優先する
+  r.days.forEach(d => { if (pending[d.date]) { d.status = pending[d.date]; d.isDefault = false; } });
+  data = r;
 }
 
 function fatal(msg) {
@@ -123,6 +146,7 @@ function render() {
   const nowMonth = data.today.slice(0, 7), maxMonth = data.max.slice(0, 7);
   const [y, m] = month.split('-').map(Number);
   const first = new Date(y, m - 1, 1).getDay();
+  const days = data.days.filter(d => d.date.startsWith(month));
 
   let h = '<header><div class="month">' + y + '年' + m + '月</div><div class="nav">' +
     '<button id="prev"' + (month <= nowMonth ? ' disabled' : '') + '>‹</button> ' +
@@ -133,7 +157,7 @@ function render() {
   h += '<div class="grid">';
   WD.forEach((w, i) => { h += '<div class="wd' + (i === 0 ? ' sun' : i === 6 ? ' sat' : '') + '">' + w + '</div>'; });
   for (let i = 0; i < first; i++) h += '<div class="cell blank"></div>';
-  data.days.forEach(d => {
+  days.forEach(d => {
     const day = Number(d.date.slice(8));
     const cls = ['cell'];
     if (!editable(d.date)) cls.push('off');
@@ -153,7 +177,7 @@ function render() {
 
   if (view === 'me') {
     h += '<div class="hint">日付をタップすると ○→✖→未 と切り替わります。<br>長押しすると、切り替えずにコメントだけ入力できます。<br>薄い表示は曜日の初期値です。</div>';
-    if (sel) {
+    if (sel && dayOf(sel)) {
       const d = dayOf(sel);
       h += '<div class="panel"><h2>' + label(sel) + '　' + d.status + '</h2>' +
         '<div class="row"><input id="cm" maxlength="20" placeholder="コメント（10文字まで）" value="' + esc(d.comment) + '">' +
@@ -163,9 +187,9 @@ function render() {
     }
   } else {
     h += '<div class="hint">数字は ○の人数＋来客 です。日付をタップすると一覧を表示します。</div>';
-    if (sel && dayText) h += '<div class="panel"><pre>' + esc(dayText) + '</pre></div>';
+    if (sel && dayOf(sel)) h += '<div class="panel"><pre>' + esc(dayOf(sel).text) + '</pre></div>';
   }
-  h += '<div class="foot"><button class="btn sub" onclick="flush(true);liff.closeWindow()">LINEに戻る</button></div>';
+  h += '<div class="foot"><button class="btn sub" id="close">LINEに戻る</button></div>';
 
   $('#app').innerHTML = h;
   bind();
@@ -175,14 +199,13 @@ function esc(s) { return String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;'
 
 function bind() {
   const prev = $('#prev'), next = $('#next');
-  if (prev) prev.onclick = () => { flush(); month = addMonth(month, -1); sel = null; load(); };
-  if (next) next.onclick = () => { flush(); month = addMonth(month, 1); sel = null; load(); };
-  document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
-    flush(); view = b.dataset.v; sel = null; dayText = ''; load();
-  });
+  if (prev) prev.onclick = () => { month = addMonth(month, -1); sel = null; render(); };
+  if (next) next.onclick = () => { month = addMonth(month, 1); sel = null; render(); };
+  document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { view = b.dataset.v; sel = null; render(); });
+  $('#close').onclick = () => { flush(true); liff.closeWindow(); };
   document.querySelectorAll('.cell[data-date]').forEach(el => {
     const date = el.dataset.date;
-    if (view === 'all') { el.onclick = () => showDay(date); return; }
+    if (view === 'all') { el.onclick = () => { sel = date; render(); }; return; }
     if (!editable(date)) return;
     let timer = null, long = false, cancel = false;
     el.addEventListener('pointerdown', () => {
@@ -202,53 +225,50 @@ function cycle(date) {
   const d = dayOf(date);
   d.status = NEXT[d.status];
   d.isDefault = false;
+  pending[date] = d.status;
   sel = date;
   render();
-  // 連打しても最後の状態だけ送る
-  clearTimeout(timers[date]);
-  toast('保存中…', 0);
-  timers[date] = setTimeout(() => send(date), 900);
+  // タップが止まってから、変更した日をまとめて1回で送る
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(sendPending, SAVE_WAIT);
 }
 
-async function send(date, keepalive) {
-  delete timers[date];
-  const d = dayOf(date);
+async function sendPending(keepalive) {
+  clearTimeout(saveTimer);
+  const items = Object.keys(pending).map(date => ({ date: date, status: pending[date] }));
+  if (!items.length || saving) { if (saving && items.length) saveTimer = setTimeout(sendPending, SAVE_WAIT); return; }
+  pending = {};
+  saving = true;
+  toast('保存中…', 0);
   try {
-    const r = await api('set', { date: date, status: d.status }, keepalive);
+    const r = await api('set', { items: items }, keepalive);
     if (!r.ok) throw new Error(r.error);
-    if (!Object.keys(timers).length) toast('保存しました');
+    if (!Object.keys(pending).length) toast('保存しました');
+    refresh();
   } catch (e) {
     toast('保存に失敗しました：' + (e.message || ''), 3000);
-    load();
+    refresh();
+  } finally {
+    saving = false;
+    if (Object.keys(pending).length) saveTimer = setTimeout(sendPending, SAVE_WAIT);
   }
 }
 
-function flush(keepalive) {
-  Object.keys(timers).forEach(date => { clearTimeout(timers[date]); send(date, keepalive); });
-}
+function flush(keepalive) { if (Object.keys(pending).length) { saving = false; sendPending(keepalive); } }
 
 async function saveComment() {
   const v = $('#cm').value.trim();
   if (len(v) > 10) return toast('コメントは10文字以内で（今' + len(v) + '文字）', 2500);
   const date = sel;
-  flush();
+  const d = dayOf(date); d.comment = v;
+  render();
   toast('保存中…', 0);
   try {
+    if (Object.keys(pending).length) await sendPending();
     const r = await api('comment', { date: date, comment: v });
     if (!r.ok) throw new Error(r.error);
-    const d = dayOf(date); d.comment = v; d.isDefault = false;
-    render();
     toast('コメントを保存しました');
-  } catch (e) { toast('保存に失敗しました：' + (e.message || ''), 3000); }
-}
-
-async function showDay(date) {
-  sel = date; dayText = '読み込み中…'; render();
-  try {
-    const r = await api('day', { date: date });
-    dayText = r.ok ? r.text : r.error;
-  } catch (e) { dayText = '通信に失敗しました'; }
-  render();
+  } catch (e) { toast('保存に失敗しました：' + (e.message || ''), 3000); refresh(); }
 }
 
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(true); });
