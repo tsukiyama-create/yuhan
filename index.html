@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>夕食カレンダー</title>
+<script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<style>
+  :root {
+    --bg: #faf7f2; --card: #ffffff; --ink: #2b2b2b; --sub: #8a8580; --line: #e8e2d9;
+    --yes: #2e9e5b; --yes-bg: #e5f5ec; --no: #c9483b; --no-bg: #fbe9e7; --none: #c98a1a; --none-bg: #fdf3df;
+    --today: #2b2b2b;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  .wrap { max-width: 520px; margin: 0 auto; padding: 14px 12px 40px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .month { font-size: 22px; font-weight: 700; }
+  .nav button { font-size: 20px; width: 44px; height: 40px; border: 1px solid var(--line); background: var(--card); border-radius: 10px; color: var(--ink); }
+  .nav button:disabled { opacity: .3; }
+  .tabs { display: flex; background: #efe9e0; border-radius: 12px; padding: 4px; margin-bottom: 10px; }
+  .tabs button { flex: 1; border: 0; background: transparent; font-size: 15px; padding: 9px 0; border-radius: 9px; color: var(--sub); font-weight: 600; }
+  .tabs button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+  .wd { text-align: center; font-size: 12px; color: var(--sub); padding: 2px 0 4px; }
+  .wd.sun { color: var(--no); } .wd.sat { color: #3a6fc4; }
+  .cell { background: var(--card); border: 1.5px solid var(--line); border-radius: 10px; height: 64px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; position: relative; }
+  .cell .d { font-size: 12px; color: var(--sub); position: absolute; top: 3px; left: 6px; }
+  .cell .m { font-size: 26px; font-weight: 700; margin-top: 8px; line-height: 1; }
+  .cell .c { position: absolute; bottom: 3px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--sub); }
+  .cell.yes { background: var(--yes-bg); border-color: var(--yes-bg); } .cell.yes .m { color: var(--yes); }
+  .cell.no { background: var(--no-bg); border-color: var(--no-bg); } .cell.no .m { color: var(--no); }
+  .cell.none .m { color: var(--none); }
+  .cell.def { opacity: .6; }
+  .cell.today { border-color: var(--today); border-width: 2.5px; }
+  .cell.sel { box-shadow: 0 0 0 3px rgba(43,43,43,.25); }
+  .cell.off { background: transparent; border-color: transparent; opacity: .35; }
+  .cell.blank { visibility: hidden; }
+  .cell .tot { font-size: 22px; font-weight: 700; margin-top: 8px; }
+  .cell .un { font-size: 10px; color: var(--none); }
+  .hint { font-size: 12px; color: var(--sub); margin: 10px 2px; line-height: 1.6; }
+  .panel { background: var(--card); border-radius: 14px; padding: 14px; margin-top: 8px; border: 1px solid var(--line); }
+  .panel h2 { font-size: 17px; margin: 0 0 10px; }
+  .row { display: flex; gap: 8px; }
+  .row input { flex: 1; font-size: 16px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+  .btn { font-size: 15px; padding: 10px 16px; border-radius: 10px; border: 0; background: var(--ink); color: #fff; font-weight: 600; }
+  .btn.sub { background: #efe9e0; color: var(--ink); }
+  .warn { font-size: 12px; color: var(--no); margin-top: 8px; }
+  pre { white-space: pre-wrap; font-family: inherit; font-size: 15px; line-height: 1.7; margin: 0; }
+  .status { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: rgba(43,43,43,.88); color: #fff;
+    font-size: 13px; padding: 8px 14px; border-radius: 20px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .status.show { opacity: 1; }
+  .msg { text-align: center; padding: 60px 10px; color: var(--sub); line-height: 1.8; }
+  .foot { text-align: center; margin-top: 16px; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"><div class="msg">読み込み中…</div></div>
+<div class="status" id="status"></div>
+
+<script>
+/* ===== 設定（ここだけ書き換える） ===== */
+const LIFF_ID = 'ここにLIFF IDを入れる';
+const API_URL = 'ここにGASのウェブアプリURLを入れる';
+/* ==================================== */
+
+const WD = ['日', '月', '火', '水', '木', '金', '土'];
+const NEXT = { '未': '○', '○': '✖', '✖': '未' };
+const CLS = { '○': 'yes', '✖': 'no', '未': 'none' };
+
+let idToken = null;
+let view = 'me';            // 'me' = 自分, 'all' = みんな
+let month = null;           // 'yyyy-MM'
+let data = null;            // サーバーから受け取った月データ
+let sel = null;             // 選択中の日付
+let dayText = '';           // みんな表示で選択した日の一覧
+const timers = {};          // 日付ごとの送信待ち
+
+const $ = s => document.querySelector(s);
+const len = s => Array.from(s).length;
+
+function toast(t, ms) {
+  const el = $('#status'); el.textContent = t; el.classList.add('show');
+  clearTimeout(toast._t); if (ms !== 0) toast._t = setTimeout(() => el.classList.remove('show'), ms || 1500);
+}
+
+async function api(action, body, keepalive) {
+  const res = await fetch(API_URL, {
+    method: 'POST', keepalive: !!keepalive,
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(Object.assign({ action: action, idToken: idToken }, body || {})),
+  });
+  return res.json();
+}
+
+function label(date) {
+  const [y, m, d] = date.split('-').map(Number);
+  return m + '/' + d + '(' + WD[new Date(y, m - 1, d).getDay()] + ')';
+}
+function addMonth(mm, n) {
+  const [y, m] = mm.split('-').map(Number);
+  const d = new Date(y, m - 1 + n, 1);
+  return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2);
+}
+function editable(date) { return data && date >= data.today && date <= data.max; }
+function dayOf(date) { return data.days.find(x => x.date === date); }
+
+async function load() {
+  try {
+    const r = await api('load', { month: month });
+    if (!r.ok) return fatal(r.error);
+    data = r; month = r.month;
+    render();
+  } catch (e) { fatal('通信に失敗しました。電波の良い場所で開き直してください。'); }
+}
+
+function fatal(msg) {
+  $('#app').innerHTML = '<div class="msg">' + msg + '<br><br><button class="btn sub" onclick="liff.closeWindow()">閉じる</button></div>';
+}
+
+function render() {
+  const nowMonth = data.today.slice(0, 7), maxMonth = data.max.slice(0, 7);
+  const [y, m] = month.split('-').map(Number);
+  const first = new Date(y, m - 1, 1).getDay();
+
+  let h = '<header><div class="month">' + y + '年' + m + '月</div><div class="nav">' +
+    '<button id="prev"' + (month <= nowMonth ? ' disabled' : '') + '>‹</button> ' +
+    '<button id="next"' + (month >= maxMonth ? ' disabled' : '') + '>›</button></div></header>';
+  h += '<div class="tabs"><button data-v="me" class="' + (view === 'me' ? 'on' : '') + '">' + data.name + 'の予定</button>' +
+    '<button data-v="all" class="' + (view === 'all' ? 'on' : '') + '">みんなの人数</button></div>';
+
+  h += '<div class="grid">';
+  WD.forEach((w, i) => { h += '<div class="wd' + (i === 0 ? ' sun' : i === 6 ? ' sat' : '') + '">' + w + '</div>'; });
+  for (let i = 0; i < first; i++) h += '<div class="cell blank"></div>';
+  data.days.forEach(d => {
+    const day = Number(d.date.slice(8));
+    const cls = ['cell'];
+    if (!editable(d.date)) cls.push('off');
+    if (d.date === data.today) cls.push('today');
+    if (d.date === sel) cls.push('sel');
+    if (view === 'me') {
+      cls.push(CLS[d.status]);
+      if (d.isDefault) cls.push('def');
+      h += '<div class="' + cls.join(' ') + '" data-date="' + d.date + '"><span class="d">' + day + '</span>' +
+        '<span class="m">' + d.status + '</span>' + (d.comment ? '<span class="c"></span>' : '') + '</div>';
+    } else {
+      h += '<div class="' + cls.join(' ') + '" data-date="' + d.date + '"><span class="d">' + day + '</span>' +
+        '<span class="tot">' + d.total + '</span>' + (d.none ? '<span class="un">未' + d.none + '</span>' : '') + '</div>';
+    }
+  });
+  h += '</div>';
+
+  if (view === 'me') {
+    h += '<div class="hint">日付をタップすると ○→✖→未 と切り替わります。<br>長押しすると、切り替えずにコメントだけ入力できます。<br>薄い表示は曜日の初期値です。</div>';
+    if (sel) {
+      const d = dayOf(sel);
+      h += '<div class="panel"><h2>' + label(sel) + '　' + d.status + '</h2>' +
+        '<div class="row"><input id="cm" maxlength="20" placeholder="コメント（10文字まで）" value="' + esc(d.comment) + '">' +
+        '<button class="btn" id="save">保存</button></div>' +
+        (sel === data.today && data.pastDeadline ? '<div class="warn">※締切（' + data.deadline + '）を過ぎているため、変更は作る人に通知されます</div>' : '') +
+        '</div>';
+    }
+  } else {
+    h += '<div class="hint">数字は ○の人数＋来客 です。日付をタップすると一覧を表示します。</div>';
+    if (sel && dayText) h += '<div class="panel"><pre>' + esc(dayText) + '</pre></div>';
+  }
+  h += '<div class="foot"><button class="btn sub" onclick="flush(true);liff.closeWindow()">LINEに戻る</button></div>';
+
+  $('#app').innerHTML = h;
+  bind();
+}
+
+function esc(s) { return String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+function bind() {
+  const prev = $('#prev'), next = $('#next');
+  if (prev) prev.onclick = () => { flush(); month = addMonth(month, -1); sel = null; load(); };
+  if (next) next.onclick = () => { flush(); month = addMonth(month, 1); sel = null; load(); };
+  document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+    flush(); view = b.dataset.v; sel = null; dayText = ''; load();
+  });
+  document.querySelectorAll('.cell[data-date]').forEach(el => {
+    const date = el.dataset.date;
+    if (view === 'all') { el.onclick = () => showDay(date); return; }
+    if (!editable(date)) return;
+    let timer = null, long = false, cancel = false;
+    el.addEventListener('pointerdown', () => {
+      long = false; cancel = false;
+      timer = setTimeout(() => { long = true; sel = date; render(); const i = $('#cm'); if (i) i.focus(); }, 500);
+    });
+    el.addEventListener('pointerup', () => { clearTimeout(timer); if (!long && !cancel) cycle(date); });
+    el.addEventListener('pointercancel', () => { clearTimeout(timer); cancel = true; });
+    el.addEventListener('pointerleave', () => { clearTimeout(timer); });
+    el.addEventListener('contextmenu', e => e.preventDefault());
+  });
+  const save = $('#save');
+  if (save) save.onclick = saveComment;
+}
+
+function cycle(date) {
+  const d = dayOf(date);
+  d.status = NEXT[d.status];
+  d.isDefault = false;
+  sel = date;
+  render();
+  // 連打しても最後の状態だけ送る
+  clearTimeout(timers[date]);
+  toast('保存中…', 0);
+  timers[date] = setTimeout(() => send(date), 900);
+}
+
+async function send(date, keepalive) {
+  delete timers[date];
+  const d = dayOf(date);
+  try {
+    const r = await api('set', { date: date, status: d.status }, keepalive);
+    if (!r.ok) throw new Error(r.error);
+    if (!Object.keys(timers).length) toast('保存しました');
+  } catch (e) {
+    toast('保存に失敗しました：' + (e.message || ''), 3000);
+    load();
+  }
+}
+
+function flush(keepalive) {
+  Object.keys(timers).forEach(date => { clearTimeout(timers[date]); send(date, keepalive); });
+}
+
+async function saveComment() {
+  const v = $('#cm').value.trim();
+  if (len(v) > 10) return toast('コメントは10文字以内で（今' + len(v) + '文字）', 2500);
+  const date = sel;
+  flush();
+  toast('保存中…', 0);
+  try {
+    const r = await api('comment', { date: date, comment: v });
+    if (!r.ok) throw new Error(r.error);
+    const d = dayOf(date); d.comment = v; d.isDefault = false;
+    render();
+    toast('コメントを保存しました');
+  } catch (e) { toast('保存に失敗しました：' + (e.message || ''), 3000); }
+}
+
+async function showDay(date) {
+  sel = date; dayText = '読み込み中…'; render();
+  try {
+    const r = await api('day', { date: date });
+    dayText = r.ok ? r.text : r.error;
+  } catch (e) { dayText = '通信に失敗しました'; }
+  render();
+}
+
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(true); });
+
+liff.init({ liffId: LIFF_ID }).then(() => {
+  if (!liff.isLoggedIn()) return liff.login();
+  idToken = liff.getIDToken();
+  if (!idToken) return fatal('LINEの情報を取得できませんでした。設定（openid）を確認してください。');
+  load();
+}).catch(() => fatal('LINEアプリから開いてください。'));
+</script>
+</body>
+</html>
