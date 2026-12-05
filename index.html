@@ -55,6 +55,20 @@
   .status.show { opacity: 1; }
   .msg { text-align: center; padding: 60px 10px; color: var(--sub); line-height: 1.8; }
   .foot { text-align: center; margin-top: 16px; }
+  table.all { width: 100%; border-collapse: separate; border-spacing: 0 3px; table-layout: fixed; }
+  table.all th { font-size: 11px; color: var(--sub); font-weight: 600; padding: 2px 0 4px; word-break: break-all; line-height: 1.25; }
+  table.all th.dt { width: 64px; }
+  table.all td { background: var(--card); text-align: center; font-size: 19px; font-weight: 700; height: 38px; position: relative; }
+  table.all td.dt { font-size: 13px; font-weight: 600; text-align: left; padding-left: 8px; border-radius: 8px 0 0 8px; }
+  table.all td:last-child { border-radius: 0 8px 8px 0; }
+  table.all td.yes { color: var(--yes); } table.all td.no { color: var(--no); } table.all td.none { color: var(--none); font-size: 15px; }
+  table.all td i { position: absolute; top: 4px; right: 4px; width: 5px; height: 5px; border-radius: 50%; background: var(--sub); }
+  table.all tr.off td { opacity: .4; }
+  table.all tr.today td { background: #fff4d6; }
+  table.all tr.sel td { background: #ece6dc; }
+  .sheet { position: fixed; left: 8px; right: 8px; bottom: 8px; max-height: 44vh; overflow: auto; box-shadow: 0 6px 24px rgba(0,0,0,.18); }
+  .sheet .x { text-align: right; font-size: 13px; color: var(--sub); margin-bottom: 4px; }
+  table.all td.sun { color: var(--no); } table.all td.sat { color: #3a6fc4; }
 </style>
 </head>
 <body>
@@ -73,7 +87,7 @@ const CLS = { '○': 'yes', '✖': 'no', '未': 'none' };
 const SAVE_WAIT = 600;      // 最後のタップからこの時間後にまとめて保存（ミリ秒）
 
 let idToken = null;
-let view = 'me';            // 'me' = 自分, 'all' = みんな
+let view = new URLSearchParams(location.search).get('view') === 'table' ? 'table' : 'me'; // 'me' 自分 / 'all' 人数 / 'table' 全員
 let month = null;           // 表示中の月 'yyyy-MM'
 let data = null;            // サーバーから受け取った全期間のデータ
 let sel = null;             // 選択中の日付
@@ -151,8 +165,19 @@ function render() {
   let h = '<header><div class="month">' + y + '年' + m + '月</div><div class="nav">' +
     '<button id="prev"' + (month <= nowMonth ? ' disabled' : '') + '>‹</button> ' +
     '<button id="next"' + (month >= maxMonth ? ' disabled' : '') + '>›</button></div></header>';
-  h += '<div class="tabs"><button data-v="me" class="' + (view === 'me' ? 'on' : '') + '">' + data.name + 'の予定</button>' +
-    '<button data-v="all" class="' + (view === 'all' ? 'on' : '') + '">みんなの人数</button></div>';
+  h += '<div class="tabs"><button data-v="me" class="' + (view === 'me' ? 'on' : '') + '">自分の予定</button>' +
+    '<button data-v="all" class="' + (view === 'all' ? 'on' : '') + '">人数</button>' +
+    '<button data-v="table" class="' + (view === 'table' ? 'on' : '') + '">全員の予定</button></div>';
+
+  if (view === 'table') {
+    h += tableHtml(days);
+    h += '<div class="hint">● はコメントあり。行をタップすると、その日の一覧とコメントを表示します。</div>';
+    h += '<div class="foot" style="margin-bottom:' + (sel ? '46vh' : '0') + '"><button class="btn sub" id="close">LINEに戻る</button></div>';
+    if (sel && dayOf(sel)) h += '<div class="panel sheet" id="sheet"><div class="x">閉じる ✕</div><pre>' + esc(dayOf(sel).text) + '</pre></div>';
+    $('#app').innerHTML = h;
+    bind();
+    return;
+  }
 
   h += '<div class="grid">';
   WD.forEach((w, i) => { h += '<div class="wd' + (i === 0 ? ' sun' : i === 6 ? ' sat' : '') + '">' + w + '</div>'; });
@@ -195,6 +220,26 @@ function render() {
   bind();
 }
 
+function tableHtml(days) {
+  let h = '<table class="all"><tr><th class="dt">日付</th>' + data.members.map(n => '<th>' + esc(n) + '</th>').join('') + '<th>来客</th></tr>';
+  days.forEach(d => {
+    const [y, m, dd] = d.date.split('-').map(Number);
+    const wd = new Date(y, m - 1, dd).getDay();
+    const cls = [];
+    if (!editable(d.date)) cls.push('off');
+    if (d.date === data.today) cls.push('today');
+    if (d.date === sel) cls.push('sel');
+    h += '<tr data-date="' + d.date + '" class="' + cls.join(' ') + '"><td class="dt ' + (wd === 0 ? 'sun' : wd === 6 ? 'sat' : '') + '">' +
+      dd + '(' + WD[wd] + ')</td>';
+    d.marks.forEach(mk => {
+      const st = mk.charAt(0);
+      h += '<td class="' + CLS[st] + '">' + st + (mk.length > 1 ? '<i></i>' : '') + '</td>';
+    });
+    h += '<td style="font-size:14px">' + (d.guest ? '+' + d.guest : '') + '</td></tr>';
+  });
+  return h + '</table>';
+}
+
 function esc(s) { return String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
 function bind() {
@@ -203,6 +248,8 @@ function bind() {
   if (next) next.onclick = () => { month = addMonth(month, 1); sel = null; render(); };
   document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { view = b.dataset.v; sel = null; render(); });
   $('#close').onclick = () => { flush(true); liff.closeWindow(); };
+  document.querySelectorAll('tr[data-date]').forEach(el => { el.onclick = () => { sel = el.dataset.date; render(); }; });
+  const sh = $('#sheet'); if (sh) sh.onclick = () => { sel = null; render(); };
   document.querySelectorAll('.cell[data-date]').forEach(el => {
     const date = el.dataset.date;
     if (view === 'all') { el.onclick = () => { sel = date; render(); }; return; }
