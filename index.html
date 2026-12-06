@@ -86,10 +86,11 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbw7u2ogf6wtNb2f6tdajxQo
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const NEXT = { '未': '○', '○': '✖', '✖': '未' };
 const CLS = { '○': 'yes', '✖': 'no', '未': 'none' };
+const CLIENT_VER = '2026-12-07a'; // GAS側の VERSION と揃える
 const SAVE_WAIT = 600;      // 最後のタップからこの時間後にまとめて保存（ミリ秒）
 
 let idToken = null;
-let view = new URLSearchParams(location.search).get('view') === 'table' ? 'table' : 'me'; // 'me' 自分 / 'all' 人数 / 'table' 全員
+let view = 'me'; // 'me' 自分 / 'all' 人数 / 'table' 全員（開いたURLで決める）
 let month = null;           // 表示中の月 'yyyy-MM'
 let data = null;            // サーバーから受け取った全期間のデータ
 let sel = null;             // 選択中の日付
@@ -135,6 +136,7 @@ async function load() {
     setData(r);
     if (!month) month = data.today.slice(0, 7);
     render();
+    if (r.ver !== CLIENT_VER) toast('画面が古い版です。LINEを一度終了してから開き直してください', 6000);
   } catch (e) { fatal('通信に失敗しました。電波の良い場所で開き直してください。'); }
 }
 
@@ -364,8 +366,17 @@ async function saveComment() {
 
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(true); });
 
+// 「全員の予定を見る」から開いたか（LIFFは引数を liff.state に包んで渡すことがある）
+function initialView() {
+  const q = new URLSearchParams(location.search);
+  let v = q.get('view');
+  if (!v && q.get('liff.state')) v = new URLSearchParams(q.get('liff.state').replace(/^[^?]*\?/, '')).get('view');
+  return v === 'table' ? 'table' : 'me';
+}
+
 liff.init({ liffId: LIFF_ID }).then(() => {
   if (!liff.isLoggedIn()) return liff.login();
+  view = initialView();
   idToken = liff.getIDToken();
   if (!idToken) return fatal('LINEの情報を取得できませんでした。設定（openid）を確認してください。');
   load();
